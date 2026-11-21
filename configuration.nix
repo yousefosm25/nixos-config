@@ -304,6 +304,7 @@
     cargo
     nil
     black
+    unzip
   ];
 
   fonts.packages = with pkgs; [

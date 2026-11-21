@@ -14,7 +14,7 @@
     ./ghostty.nix
     ./tomat.nix
     ./zed.nix
-    ./hyperdot.nix
+    ./hyprdot.nix
     ./yazi.nix
     lazyvim.homeManagerModules.default
   ];

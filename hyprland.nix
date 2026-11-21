@@ -1,43 +1,55 @@
-# hyprland.nix - Hyprland (Wayland tiling compositor) as a NixOS module
-#
-# Import it next to your other modules, e.g. in configuration.nix:
-#   imports = [ ./hyprland.nix ];
-#
-# programs.hyprland already turns on the portals, polkit, dconf and XWayland,
-# and registers the session with your display manager, so none of that is
-# repeated here. This uses Hyprland from nixpkgs (no extra flake input and no
-# Cachix), so it comes from the normal binary cache.
-{ pkgs, ... }:
+# NixOS module. Add ./hyprland.nix to the imports in configuration.nix.
+{ config, lib, pkgs, ... }:
 
+let
+  desktopUser = "yousef"; # The existing login account from your example.
+in
 {
   programs.hyprland = {
     enable = true;
-    withUWSM = true; # recommended session manager; adds "Hyprland (uwsm-managed)" to SDDM
-    xwayland.enable = true; # lets X11 apps run (already the default, kept explicit)
+    withUWSM = true;
+    xwayland.enable = true;
   };
 
-  # Make Electron/Chromium apps (VS Code, Discord, browsers...) use Wayland natively
-  environment.sessionVariables.NIXOS_OZONE_WL = "1";
+  assertions = [{
+    assertion = lib.versionAtLeast config.programs.hyprland.package.version "0.55.4";
+    message = "This desktop uses the Hyprland Lua API. Use Hyprland 0.55.4 or newer.";
+  }];
 
-  # Only the tools Hyprland's default config calls, to keep the download small
-  environment.systemPackages = with pkgs; [
-    kitty # SUPER+Q  terminal
-    hyprlauncher # SUPER+R  app launcher
-    brightnessctl # brightness keys
-    playerctl # media keys
-    wl-clipboard # wl-copy / wl-paste
-    grim # screenshots
-    slurp # pick a screen region for grim
-    waypaper
-    waybar
-    hyprpaper
+  # Electron and Chromium can use Ozone's Wayland backend in this session.
+  environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
+
+  # The bar reads these services for audio, Wi-Fi, Bluetooth and battery status.
+  networking.networkmanager.enable = lib.mkDefault true;
+  hardware.bluetooth.enable = lib.mkDefault true;
+  services.upower.enable = lib.mkDefault true;
+  services.gnome.gnome-keyring.enable = lib.mkDefault true;
+  services.pipewire = {
+    enable = lib.mkDefault true;
+    pulse.enable = lib.mkDefault true;
+    wireplumber.enable = lib.mkDefault true;
+  };
+
+  # NixOS configures PAM and starts hypridle. Restrict it to Hyprland logins.
+  programs.hyprlock.enable = true;
+  systemd.user.services.hypridle.unitConfig.ConditionEnvironment = "HYPRLAND_INSTANCE_SIGNATURE";
+
+  # end-4 uses ydotool to paste a selected history item and type from the OSK.
+  programs.ydotool.enable = true;
+  users.users.${desktopUser}.extraGroups = [ "video" "networkmanager" config.programs.ydotool.group ];
+  services.udev.packages = [ pkgs.brightnessctl ];
+
+  fonts.packages = with pkgs; [
+    material-symbols
+    nerd-fonts.jetbrains-mono
+    noto-fonts
+    noto-fonts-color-emoji
+    rubik
   ];
 
-  # brightnessctl needs the "video" group to change brightness without sudo
-  users.users.yousef.extraGroups = [ "video" ];
-
-  # NVIDIA: nothing added on purpose. On a hybrid AMD + NVIDIA laptop with PRIME
-  # offload, Hyprland should run on the AMD iGPU. Do NOT copy the usual
-  # GBM_BACKEND / __GLX_VENDOR_LIBRARY_NAME / LIBVA_DRIVER_NAME env vars from
-  # desktop-NVIDIA guides, they would push the whole session onto the dGPU.
+  environment.systemPackages = with pkgs; [
+    kitty kdePackages.dolphin fuzzel adwaita-icon-theme adw-gtk3
+    brightnessctl playerctl wireplumber
+    grim slurp wl-clipboard
+  ];
 }
