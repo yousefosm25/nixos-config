@@ -16,6 +16,7 @@
     ./zed.nix
     ./hyprdot.nix
     ./yazi.nix
+    ./kitty.nix
     lazyvim.homeManagerModules.default
   ];
   programs.lazyvim.enable = true;
