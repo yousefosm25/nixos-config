@@ -14,9 +14,9 @@
     ./ghostty.nix
     ./tomat.nix
     ./zed.nix
-    ./hyprdot.nix
+    # ./hyprdot.nix
     ./yazi.nix
-    ./kitty.nix
+    # ./kitty.nix
     lazyvim.homeManagerModules.default
   ];
   programs.lazyvim.enable = true;

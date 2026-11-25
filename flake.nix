@@ -6,7 +6,7 @@
 
     catppuccin.url = "github:catppuccin/nix";
 
-    lazyvim.url = "github:pfassina/lazyvim-nix";
+    lazyvim.url = "github:pfassina/lazyvim-nix/v16.0.1";
 
     home-manager = {
       url = "github:nix-community/home-manager";

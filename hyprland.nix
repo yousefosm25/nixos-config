@@ -19,11 +19,27 @@ in
   # Electron and Chromium can use Ozone's Wayland backend in this session.
   environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
 
+  qt = {
+    enable = true;
+    platformTheme = lib.mkDefault "qt5ct";
+    style = lib.mkDefault "breeze";
+  };
+
+  # UWSM exports these to launchers, D-Bus and systemd-activated KDE applications.
+  environment.etc."xdg/uwsm/env-hyprland".text = ''
+    export QT_QPA_PLATFORMTHEME=qt5ct
+    export QT_STYLE_OVERRIDE=Breeze
+  '';
+
   # The bar reads these services for audio, Wi-Fi, Bluetooth and battery status.
   networking.networkmanager.enable = lib.mkDefault true;
   hardware.bluetooth.enable = lib.mkDefault true;
   services.upower.enable = lib.mkDefault true;
+  services.power-profiles-daemon.enable = lib.mkDefault
+    (!(config.services.tlp.enable || config.services.auto-cpufreq.enable || config.services.tuned.enable));
   services.gnome.gnome-keyring.enable = lib.mkDefault true;
+  # The wallpaper switcher writes the desktop's light/dark preference here.
+  programs.dconf.enable = true;
   services.pipewire = {
     enable = lib.mkDefault true;
     pulse.enable = lib.mkDefault true;
@@ -48,8 +64,9 @@ in
   ];
 
   environment.systemPackages = with pkgs; [
-    kitty kdePackages.dolphin fuzzel adwaita-icon-theme adw-gtk3
-    brightnessctl playerctl wireplumber
+    kdePackages.plasma-integration kdePackages.plasma-integration.qt5
+    kitty kdePackages.dolphin kdePackages.breeze-icons fuzzel adwaita-icon-theme adw-gtk3
+    brightnessctl playerctl wireplumber (lib.getBin pulseaudio)
     grim slurp wl-clipboard
   ];
 }
