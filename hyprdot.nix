@@ -683,6 +683,109 @@ let
       ln -sfnT -- "$img" ${lib.escapeShellArg lockImage}
     '';
   };
+  # Both lockers read the monitor of the current playback device.
+  lockBandCount = 40;
+  lockSpectrumConfig = pkgs.writeText "end4-lock-cava.conf" ''
+    [general]
+    bars = ${toString lockBandCount}
+    framerate = 25
+    sleep_timer = 2
+
+    [input]
+    method = pulse
+    source = auto
+
+    [output]
+    method = raw
+    raw_target = /dev/stdout
+    channels = mono
+    mono_option = average
+    data_format = ascii
+    ascii_max_range = 100
+    bar_delimiter = 59
+    frame_delimiter = 10
+  '';
+
+  # Hyprlock draws text labels. Each Braille cell holds two four-dot bands.
+  nativeSpectrumWriter = pkgs.writeText "end4-hyprlock-spectrum.py" ''
+    import os
+    from pathlib import Path
+    from select import select
+    import subprocess
+    import sys
+
+    locker_pid, directory = sys.argv[1:]
+    directory = Path(directory)
+    frame = directory / "frame"
+    pending = directory / "next"
+    left = (0x40, 0x44, 0x46, 0x47)
+    right = (0x80, 0xa0, 0xb0, 0xb8)
+
+    def publish(line):
+        try:
+            bands = [min(3, max(0, (int(n) + 9) // 30)) for n in line.rstrip(b";").split(b";")]
+        except ValueError:
+            return
+        if len(bands) != ${toString lockBandCount}:
+            return
+        cells = (chr(0x2800 | left[a] | right[b]) for a, b in zip(bands[::2], bands[1::2]))
+        pending.write_text("".join(cells) + "\n", encoding="utf-8")
+        pending.replace(frame)
+
+    def capture(owner):
+        with subprocess.Popen(["${pkgs.cava}/bin/cava", "-p", "${lockSpectrumConfig}"],
+                              stdout=subprocess.PIPE) as cava:
+            try:
+                buffered = previous = b""
+                while True:
+                    ready, _, _ = select([owner, cava.stdout], [], [])
+                    if owner in ready:
+                        return
+                    chunk = os.read(cava.stdout.fileno(), 8192)
+                    if not chunk:
+                        return
+                    complete, newline, buffered = (buffered + chunk).rpartition(b"\n")
+                    if newline:
+                        line = complete.rsplit(b"\n", 1)[-1]
+                        if line != previous:
+                            publish(line)
+                            previous = line
+            finally:
+                cava.terminate()
+                try:
+                    cava.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    cava.kill()
+
+    try:
+        # The pidfd becomes readable at unlock, even if CAVA is asleep.
+        owner = os.pidfd_open(int(locker_pid))
+        try:
+            while not select([owner], [], [], 0)[0]:
+                capture(owner)
+                frame.unlink(missing_ok=True)
+                if select([owner], [], [], 3)[0]:
+                    break
+        finally:
+            os.close(owner)
+    finally:
+        pending.unlink(missing_ok=True)
+        frame.unlink(missing_ok=True)
+        directory.rmdir()
+  '';
+  nativeSpectrumLabel = pkgs.writeShellScript "end4-hyprlock-spectrum-label" ''
+    # The label uses exec, so PPID is the locker. All its monitors share one sampler.
+    dir="$XDG_RUNTIME_DIR/end4-lock-spectrum-$PPID"
+    if [[ ! -d "$dir" ]] && ${pkgs.coreutils}/bin/mkdir -m 700 -- "$dir" 2>/dev/null; then
+      ${pkgs.python3}/bin/python3 ${nativeSpectrumWriter} "$PPID" "$dir" </dev/null >/dev/null 2>&1 &
+    fi
+    if [[ -r "$dir/frame" ]] && IFS= read -r dots < "$dir/frame"; then
+      printf '%s\n' "$dots"
+    else
+      printf '%s\n' '${lib.concatStrings (lib.replicate (builtins.div lockBandCount 2) "⣀")}'
+    fi
+  '';
+
   # The shell and hypridle can request the native lock at the same time.
   nativeLock = pkgs.writeShellScript "end4-hyprlock" ''
     if ${pkgs.procps}/bin/pgrep -u "$UID" -x hyprlock >/dev/null; then
@@ -1144,9 +1247,9 @@ let
                      anchors.bottom: parent.bottom
     --- a/modules/ii/lock/Lock.qml
     +++ b/modules/ii/lock/Lock.qml
-    @@ -1,76 +1,32 @@
+    @@ -1,76 +1,59 @@
      pragma ComponentBehavior: Bound
-    -import qs
+     import qs
     -import qs.services
     -import qs.modules.common
     -import qs.modules.common.functions
@@ -1154,12 +1257,37 @@ let
      import QtQuick
      import Quickshell
     -import Quickshell.Hyprland
+    +import Quickshell.Io
     +import qs.modules.common
     +import qs.modules.common.panels.lock
     +import qs.modules.ii.background.widgets.clock as Clock
      
      LockScreen {
          id: root
+    +    // One reader for the whole lock, including when a second monitor is attached.
+    +    Loader {
+    +        id: spectrumReader
+    +        active: GlobalStates.screenLocked
+    +        sourceComponent: Process {
+    +            id: analyzer
+    +            property var levels: []
+    +            running: true
+    +            command: ["${pkgs.cava}/bin/cava", "-p", "${lockSpectrumConfig}"]
+    +            stdout: SplitParser {
+    +                onRead: data => {
+    +                    const bands = data.trim().replace(/;$/, "").split(";").map(Number)
+    +                    if (bands.length === ${toString lockBandCount} && bands.every(n => Number.isFinite(n) && n >= 0 && n <= 100))
+    +                        analyzer.levels = bands
+    +                }
+    +            }
+    +            onExited: { levels = []; retryTimer.start() }
+    +            property Timer retryTimer: Timer {
+    +                interval: 3000
+    +                onTriggered: analyzer.running = true
+    +            }
+    +        }
+    +    }
+    +
     +    lockSurface: Item {
     +        Rectangle { anchors.fill: parent; color: "#151820" }
     +        Image {
@@ -1241,8 +1369,50 @@ let
     +        LockSurface {
     +            anchors.fill: parent
     +            context: root.context
+    +            spectrumLevels: spectrumReader.item?.levels ?? []
              }
          }
+    --- a/modules/ii/lock/LockSurface.qml
+    +++ b/modules/ii/lock/LockSurface.qml
+    @@ -15,6 +15,7 @@
+     MouseArea {
+         id: root
+         required property LockContext context
+    +    property var spectrumLevels: []
+         property bool active: false
+         property bool showInputField: active || context.currentText.length > 0
+         readonly property bool requirePasswordToPower: Config.options.lock.security.requirePasswordToPower
+    @@ -97,5 +98,30 @@
+         // }
+     
+    +    Item {
+    +        id: spectrum
+    +        anchors.horizontalCenter: mainIsland.horizontalCenter
+    +        anchors.bottom: mainIsland.top
+    +        anchors.bottomMargin: 12
+    +        width: Math.min(239, root.width * 0.8)
+    +        height: 26
+    +        readonly property real pitch: (width + 1) / ${toString lockBandCount}
+    +
+    +        Repeater {
+    +            model: ${toString lockBandCount}
+    +            delegate: Rectangle {
+    +                required property int index
+    +                anchors.bottom: spectrum.bottom
+    +                x: index * spectrum.pitch
+    +                width: Math.max(1, spectrum.pitch - 1)
+    +                height: width + (spectrum.height - width) * (root.spectrumLevels[index] ?? 0) / 100
+    +                radius: width / 2
+    +                antialiasing: true
+    +                color: "#bfffffff"
+    +                Behavior on height { NumberAnimation { duration: 55; easing.type: Easing.OutQuad } }
+    +            }
+    +        }
+    +    }
+    +
+         // Main toolbar: password box
+         Toolbar {
+             id: mainIsland
     --- a/modules/ii/mediaControls/PlayerControl.qml
     +++ b/modules/ii/mediaControls/PlayerControl.qml
     @@ -102,5 +102,5 @@
@@ -2901,6 +3071,16 @@ in
       }
       label {
           monitor =
+          text = cmd[update:125] exec ${nativeSpectrumLabel}
+          font_family = JetBrainsMono Nerd Font
+          font_size = 15
+          color = rgba(ffffffbf)
+          position = 0, 28
+          halign = center
+          valign = bottom
+      }
+      label {
+          monitor =
           text = cmd[update:30000] ${assets}/hyprlock/status.sh
           font_family = Rubik
           font_size = 14
@@ -3084,46 +3264,14 @@ in
     extraConfig = ''
       require("hyprland.colors")
       require("hyprland.shellOverrides.main")
-      -- Read two data lines, written atomically when the Settings controls change.
-      local opacity, installedBrowsers = 0.844, ""
-      local profile = io.open(${quote "${generated}/window-appearance"}, "r")
-      if profile then
-          opacity = tonumber(profile:read("*l")) or opacity
-          installedBrowsers = profile:read("*l") or ""
-          profile:close()
-      end
+      -- Windows are never forced translucent, and blur (decoration.blur above) is on
+      -- for all of them. Blur only shows where an app draws a see-through background
+      -- of its own (Kitty, Zen, the Settings window), so opaque apps such as Dolphin
+      -- look exactly as they normally do.
       hl.config({
           general = { border_size = 0 },
-          decoration = { active_opacity = opacity, inactive_opacity = opacity, fullscreen_opacity = opacity },
+          decoration = { active_opacity = 1.0, inactive_opacity = 1.0, fullscreen_opacity = 1.0 },
       })
-
-      local nativeOpacity = "1.0 override 1.0 override 1.0 override"
-      -- Match native Wayland app IDs and XWayland classes, including before
-      -- a browser assigns a different class to a popup or an app window.
-      local exceptions = {
-          [[(dev[.]zed[.])?zed([.-](editor|stable|preview|nightly|dev))?]],
-          [[(org[.]mozilla[.])?(firefox|fennec)([-.](bin|esr|beta|nightly|aurora|developer|developer-edition|devedition|default|unstable))?]],
-          [[(org[.]chromium[.])?chromium(-browser|-freeworld|-ungoogled)?]],
-          [[(com[.]google[.]chrome|google-chrome|chrome|google-chrome-for-testing)([-.](stable|beta|dev|unstable|canary))?]],
-          [[(com[.]brave[.]browser|brave|brave-browser)([-.](beta|nightly|dev|stable))?]],
-          [[(com[.]microsoft[.]edge|microsoft-edge|msedge)([-.](beta|dev|stable|canary))?]],
-          [[(com[.]vivaldi[.])?vivaldi([-](stable|snapshot))?]],
-          [[(io[.]gitlab[.]librewolf-community|librewolf|one[.]ablaze[.]floorp|floorp|waterfox|tor browser|tor-browser|torbrowser|org[.]torproject[.]torbrowser-launcher)]],
-          [[(org[.]qutebrowser[.])?qutebrowser|(org[.]kde[.])?falkon|(org[.]gnome[.])?epiphany]],
-      }
-      if installedBrowsers ~= "" then table.insert(exceptions, installedBrowsers) end
-      local pattern = "(?i)^(" .. table.concat(exceptions, "|") .. ")$"
-      for _, key in ipairs({ "class", "initial_class" }) do
-          hl.window_rule({ match = { [key] = pattern }, opacity = nativeOpacity, no_blur = true })
-      end
-      -- The installed-browser list can include Zen. Its own alpha controls its blur.
-      local zen = [[(?i)^((app|io[.]github)[.]zen_browser[.]|org[.]mozilla[.])?zen([. _-](browser|alpha|beta|twilight|nightly|stable|bin))*$]]
-      for _, key in ipairs({ "class", "initial_class" }) do
-          hl.window_rule({ match = { [key] = zen }, opacity = nativeOpacity, no_blur = false })
-      end
-      -- These two clients already tint their own backgrounds. Keep glyphs at full opacity.
-      hl.window_rule({ match = { class = "(?i)^(kitty|net[.]kovidgoyal[.]kitty)$" }, opacity = nativeOpacity })
-      hl.window_rule({ match = { title = "^illogical-impulse Settings$" }, opacity = nativeOpacity })
 
       -- A connected Wayland output normally accepts 1.1 directly. If a backend
       -- reports another scale, ask it for 1.2 once for that output.

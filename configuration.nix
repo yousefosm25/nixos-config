@@ -14,7 +14,7 @@
     ./waydroid.nix
     ./printing.nix
     ./virtualisation.nix
-    # ./hyprland.nix
+    ./hyprland.nix
   ];
 
   # Bootloader.
