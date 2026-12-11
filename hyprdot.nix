@@ -1482,6 +1482,40 @@ let
     +            }
                  if (root.enableContentRegions) imageDetectionProcess.running = true;
                  root.preparationDone = !checkRecordingProc.running;
+    @@ -219,4 +227,7 @@
+         }
+     
+    +    // The screenshot is captured at monitorScale, so the detector reads and reports image pixels,
+    +    // while windows, layers and the mouse are in logical pixels. Without the conversion below the
+    +    // detected boxes sit about 10% away from the objects they should outline at scale 1.1.
+         Process {
+             id: imageDetectionProcess
+    @@ -224,11 +235,22 @@
+                 + `--hyprctl ` 
+                 + `--image ${"'"}''${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}' ` 
+    -            + `--max-width ''${Math.round(root.screen.width * root.falsePositivePreventionRatio)} ` 
+    -            + `--max-height ''${Math.round(root.screen.height * root.falsePositivePreventionRatio)} `]
+    +            + `--max-width ''${Math.round(root.screen.width * root.monitorScale * root.falsePositivePreventionRatio)} ` 
+    +            + `--max-height ''${Math.round(root.screen.height * root.monitorScale * root.falsePositivePreventionRatio)} `]
+             stdout: StdioCollector {
+                 id: imageDimensionCollector
+                 onStreamFinished: {
+    +                let detected = [];
+    +                try {
+    +                    detected = JSON.parse(imageDimensionCollector.text);
+    +                } catch (error) {
+    +                    console.warn("[Region selector] Could not read the detected regions:", error);
+    +                    return;
+    +                }
+    +                const scale = root.monitorScale > 0 ? root.monitorScale : 1;
+                     imageRegions = RegionFunctions.filterImageRegions(
+    -                    JSON.parse(imageDimensionCollector.text),
+    +                    detected.map(region => ({
+    +                        at: [region.at[0] / scale, region.at[1] / scale],
+    +                        size: [region.size[0] / scale, region.size[1] / scale]
+    +                    })),
+                         root.windowRegions
+                     );
     --- a/modules/ii/sessionScreen/SessionScreen.qml
     +++ b/modules/ii/sessionScreen/SessionScreen.qml
     @@ -46,5 +46,6 @@
@@ -1492,6 +1526,57 @@ let
     +                : ColorUtils.transparentize(Appearance.m3colors.m3background, Appearance.m3colors.darkmode ? 0.05 : 0.12)
      
                  anchors {
+    --- a/modules/ii/sidebarLeft/AiChat.qml
+    +++ b/modules/ii/sidebarLeft/AiChat.qml
+    @@ -286,12 +286,5 @@
+                 Layout.fillWidth: true
+                 Layout.fillHeight: true
+    -            layer.enabled: true
+    -            layer.effect: OpacityMask {
+    -                maskSource: Rectangle {
+    -                    width: swipeView.width
+    -                    height: swipeView.height
+    -                    radius: Appearance.rounding.small
+    -                }
+    -            }
+    +            clip: true // A plain clip keeps the text sharp at fractional scales; a layer would resample it
+     
+                 StyledRectangularShadow {
+    --- a/modules/ii/sidebarLeft/Anime.qml
+    +++ b/modules/ii/sidebarLeft/Anime.qml
+    @@ -153,13 +153,5 @@
+                 Layout.fillWidth: true
+                 Layout.fillHeight: true
+    -
+    -            layer.enabled: true
+    -            layer.effect: OpacityMask {
+    -                maskSource: Rectangle {
+    -                    width: swipeView.width
+    -                    height: swipeView.height
+    -                    radius: Appearance.rounding.small
+    -                }
+    -            }
+    +            clip: true // A plain clip keeps the text sharp at fractional scales; a layer would resample it
+     
+                 ScrollEdgeFade {
+    --- a/modules/ii/sidebarLeft/SidebarLeftContent.qml
+    +++ b/modules/ii/sidebarLeft/SidebarLeftContent.qml
+    @@ -74,13 +74,7 @@
+                     currentIndex: tabBar.currentIndex
+     
+    +                // No layer + OpacityMask here: it renders the pages into a texture that is then
+    +                // resampled, which softens all text at fractional scales such as 1.1.
+                     clip: true
+    -                layer.enabled: true
+    -                layer.effect: OpacityMask {
+    -                    maskSource: Rectangle {
+    -                        width: swipeView.width
+    -                        height: swipeView.height
+    -                        radius: Appearance.rounding.small
+    -                    }
+    -                }
+     
+                     contentChildren: [
     --- a/modules/ii/sidebarRight/SidebarRightContent.qml
     +++ b/modules/ii/sidebarRight/SidebarRightContent.qml
     @@ -59,8 +59,22 @@
@@ -3101,6 +3186,18 @@ in
           timeout = 600
           on-timeout = loginctl lock-session
       }
+    '';
+    # Upstream end-4 installs ~/.config/fontconfig/fonts.conf to switch subpixel text rendering off.
+    # Without it Qt follows the system's rgba setting, which shows as coloured fringes on every glyph
+    # in the shell (the sidebar screenshot showed a vertical subpixel order).
+    "fontconfig/conf.d/99-end4-grayscale-text.conf".text = ''
+      <?xml version="1.0"?>
+      <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+      <fontconfig>
+        <match target="font">
+          <edit name="rgba" mode="assign"><const>none</const></edit>
+        </match>
+      </fontconfig>
     '';
   };
 

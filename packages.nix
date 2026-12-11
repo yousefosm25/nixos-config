@@ -1,4 +1,9 @@
-{ pkgs, zen-browser, ... }:
+{
+  pkgs,
+  zen-browser,
+  inputs,
+  ...
+}:
 {
   home.packages = with pkgs; [
     wget
@@ -61,5 +66,9 @@
       text = builtins.readFile "${pkgs.nix-search-tv.src}/nixpkgs.sh";
     })
     zapzap
+    codex
+    bubblewrap
+    chatgpt
+    inputs.blender-bin.packages.${pkgs.stdenv.hostPlatform.system}.default
   ];
 }

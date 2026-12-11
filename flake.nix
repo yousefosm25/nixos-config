@@ -12,6 +12,10 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    blender-bin = {
+      url = "github:edolstra/nix-warez?dir=blender";
+      inputs.nixpkgs.follows = "nixpkgs"; # avoids pulling a second nixpkgs
+    };
 
     zen-browser = {
       url = "github:youwen5/zen-browser-flake";
@@ -56,7 +60,14 @@
           {
             home-manager.useGlobalPkgs = true;
             home-manager.useUserPackages = true;
-            home-manager.extraSpecialArgs = { inherit zen-browser lazyvim better-blur-dx; };
+            home-manager.extraSpecialArgs = {
+              inherit
+                inputs
+                zen-browser
+                lazyvim
+                better-blur-dx
+                ;
+            };
             home-manager.users.yousef = import ./home.nix;
             home-manager.sharedModules = [
               plasma-manager.homeModules.plasma-manager

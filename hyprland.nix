@@ -34,6 +34,9 @@ in
   # The bar reads these services for audio, Wi-Fi, Bluetooth and battery status.
   networking.networkmanager.enable = lib.mkDefault true;
   hardware.bluetooth.enable = lib.mkDefault true;
+  # The shell's Bluetooth "Details" button opens blueman-manager. It needs blueman's background services
+  # (the applet, which also answers pairing prompts, and its D-Bus services); the package alone is not enough.
+  services.blueman.enable = lib.mkDefault true;
   services.upower.enable = lib.mkDefault true;
   services.power-profiles-daemon.enable = lib.mkDefault
     (!(config.services.tlp.enable || config.services.auto-cpufreq.enable || config.services.tuned.enable));
