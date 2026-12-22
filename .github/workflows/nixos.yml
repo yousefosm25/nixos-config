@@ -1,0 +1,46 @@
+name: NixOS CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      full_build:
+        description: Build the full NixOS system after validation
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check NixOS and Home Manager
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32
+
+      - name: Check syntax of tracked Nix files
+        shell: bash
+        run: |
+          git ls-files -z -- '*.nix' | while IFS= read -r -d '' file; do
+            nix-instantiate --parse "./$file" > /dev/null
+          done
+
+      - name: Evaluate flake with locked inputs
+        run: nix flake check --no-build --no-update-lock-file --show-trace
+
+      - name: Build the nixos host
+        if: github.event_name == 'workflow_dispatch' && inputs.full_build
+        run: nix build --no-link --no-update-lock-file --show-trace '.#nixosConfigurations.nixos.config.system.build.toplevel'
